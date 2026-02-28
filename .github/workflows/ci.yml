@@ -1,0 +1,90 @@
+name: CI - Tests and Coverage
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    name: Run Tests and Check Coverage
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: test_db
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      DB_HOST: localhost
+      DB_PORT: 5432
+      DB_USER: postgres
+      DB_PASSWORD: postgres
+      DB_NAME: test_db
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "18"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run tests with coverage
+        run: npm run test:coverage -- --forceExit
+
+      - name: Check coverage threshold
+        run: |
+          COVERAGE_FILE="coverage/coverage-summary.json"
+          if [ ! -f "$COVERAGE_FILE" ]; then
+            echo "Coverage file not found!"
+            exit 1
+          fi
+
+          STATEMENTS=$(node -e "console.log(JSON.parse(require('fs').readFileSync('$COVERAGE_FILE','utf8')).total.statements.pct)")
+          BRANCHES=$(node -e "console.log(JSON.parse(require('fs').readFileSync('$COVERAGE_FILE','utf8')).total.branches.pct)")
+          FUNCTIONS=$(node -e "console.log(JSON.parse(require('fs').readFileSync('$COVERAGE_FILE','utf8')).total.functions.pct)")
+          LINES=$(node -e "console.log(JSON.parse(require('fs').readFileSync('$COVERAGE_FILE','utf8')).total.lines.pct)")
+
+          echo "Statements: $STATEMENTS%"
+          echo "Branches:   $BRANCHES%"
+          echo "Functions:  $FUNCTIONS%"
+          echo "Lines:      $LINES%"
+
+          THRESHOLD=80
+
+          FAIL=0
+          node -e "if($STATEMENTS < $THRESHOLD) process.exit(1)" || { echo "FAIL: Statements $STATEMENTS% < $THRESHOLD%"; FAIL=1; }
+          node -e "if($BRANCHES < $THRESHOLD) process.exit(1)" || { echo "FAIL: Branches $BRANCHES% < $THRESHOLD%"; FAIL=1; }
+          node -e "if($FUNCTIONS < $THRESHOLD) process.exit(1)" || { echo "FAIL: Functions $FUNCTIONS% < $THRESHOLD%"; FAIL=1; }
+          node -e "if($LINES < $THRESHOLD) process.exit(1)" || { echo "FAIL: Lines $LINES% < $THRESHOLD%"; FAIL=1; }
+
+          if [ $FAIL -eq 1 ]; then
+            echo "Coverage below threshold!"
+            exit 1
+          fi
+
+          echo "All coverage thresholds passed!"
+
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: coverage/
